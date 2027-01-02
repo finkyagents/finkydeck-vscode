@@ -2436,7 +2436,8 @@ class TasksTest(ProjectTest):
 
     def test_a_block_left_open_in_a_list_item_ends_where_the_item_does(self):
         tasks.folder({"id": 1}).mkdir(parents=True)
-        for item in ("- A script:\n  ```\n  run\n", "-\tA script:\n\n\t```\n\trun\n"):
+        for item in ("- A script:\n  ```\n  run\n", "-\tA script:\n\n\t```\n\trun\n",
+                     "-\n  ```\n  A script\n", "1.  \n   ```\n   A script\n"):
             with self.subTest(item=item):
                 (tasks.folder({"id": 1}) / "report.md").write_text(
                     f"## Decisions\n\n{item}\n## Assumptions\nNo locale.\n", encoding="utf-8")
@@ -2445,108 +2446,65 @@ class TasksTest(ProjectTest):
                 self.assertIn("A script", brief)
                 self.assertNotIn("No locale", brief)
 
-    def test_a_long_list_of_choices_reaches_the_revision_in_a_file_that_fits_no_command_line(self):
-        choices = "".join(f"- Choice {number}: JSON, not TOML.\n" for number in range(1200))
-        self.assertGreater(len(choices), 32_767)  # the most a command line holds on Windows
+    def revision_with_a_long_list_of_choices(self, choices="- JSON, not TOML.\n" * 1200):
+        """Run a dev task up to its revision round's session, whose list of earlier choices is too long for its brief."""
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
         (tasks.work(task) / tasks.REPORT).write_text(f"# Add\n\n## Decisions\n\n{choices}", encoding="utf-8")
         self.fake.verdicts = ["REVISE"]
-        while len(self.fake.launched) < 2:
-            task, = self.tick("done")
-        brief = self.fake.launched[1]["prompt"]
-        handed, = tasks.work(task).glob("DECK_DECISIONS*.md")
-        self.assertLess(len(brief), 32_767)
-        self.assertIn(handed.name, brief)
-        self.assertNotIn("Choice 7:", brief)
-        self.assertEqual(handed.read_text(encoding="utf-8"), choices.strip() + "\n")
-        self.edit(task, "two\n")
-        task, = self.tick("done")
-        self.assertFalse(handed.exists())
-        self.assertNotIn("DECK_DECISIONS", tools.git("ls-tree", "--name-only", task["head"], cwd=tasks.work(task)))
-
-    def test_windows_hands_even_a_short_list_of_choices_over_in_a_file(self):
-        tasks.folder({"id": 1}).mkdir(parents=True)
-        (tasks.folder({"id": 1}) / "report.md").write_text("## Decisions\n\n- JSON, not TOML.\n", encoding="utf-8")
-        with patch.object(system, "WINDOWS", True):  # the rest of the brief may already near the command line's end
-            brief = self.briefs_of("dev", round=2, choices_file="DECK_DECISIONS-0a1b.md")
-        self.assertIn("Read them in DECK_DECISIONS-0a1b.md", brief)
-        self.assertNotIn("JSON, not TOML", brief)
-
-    def test_a_file_the_project_tracks_under_the_choices_name_stays(self):
-        (self.repo / "DECK_DECISIONS.md").write_text("The project's own.\n", encoding="utf-8")
-        tools.git("add", "DECK_DECISIONS.md", cwd=self.repo)
-        tools.git("commit", "-m", "Add decisions", cwd=self.repo)
-        tools.git("push", "origin", "HEAD:main", cwd=self.repo)
-        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-        task, = self.tick()
-        self.edit(task, "one\n")
-        (tasks.work(task) / tasks.REPORT).write_text("# Add\n\n## Decisions\n\n" + "- JSON.\n" * 900, encoding="utf-8")
-        self.fake.verdicts = ["REVISE"]
-        while len(self.fake.launched) < 2:
-            task, = self.tick("done")
-        own = tasks.work(task) / "DECK_DECISIONS.md"
-        self.assertEqual(own.read_text(encoding="utf-8"), "The project's own.\n")
-        self.edit(task, "two\n")
-        task, = self.tick("done")
-        self.assertEqual(own.read_text(encoding="utf-8"), "The project's own.\n")
-        self.assertIn("DECK_DECISIONS.md", tools.git("ls-tree", "--name-only", task["head"], cwd=tasks.work(task)))
-
-    def revision_with_choices_in_a_file(self):
-        """Run a dev task up to its revision round's session, whose list of earlier choices is too long for its brief."""
-        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-        task, = self.tick()
-        self.edit(task, "one\n")
-        (tasks.work(task) / tasks.REPORT).write_text("# Add\n\n## Decisions\n\n" + "- JSON.\n" * 900, encoding="utf-8")
-        self.fake.verdicts = ["REVISE"]
         while len(self.fake.launched) < 2 and task["state"] != "held":
             task, = self.tick("done")
         return task
 
-    def test_a_file_already_under_a_new_choices_name_is_neither_replaced_nor_removed(self):
-        name = "DECK_DECISIONS-0a1b2c3d.md"
-        (self.repo / name).write_text("The project's own.\n", encoding="utf-8")
-        tools.git("add", name, cwd=self.repo)
-        tools.git("commit", "-m", "Add decisions", cwd=self.repo)
-        tools.git("push", "origin", "HEAD:main", cwd=self.repo)
-        with patch("deck.tasks.secrets.token_hex", return_value="0a1b2c3d"):
-            task = self.revision_with_choices_in_a_file()
+    def handed(self, brief, task):
+        """The list of choices the brief tells its session to read from the repository."""
+        name, = re.findall(r"`git show ([0-9a-f]{40,64})`", brief)
+        return tools.git("show", name, cwd=tasks.work(task))
+
+    def test_a_long_list_of_choices_reaches_the_revision_outside_its_worktree(self):
+        choices = "".join(f"- Choice {number}: JSON, not TOML.\n" for number in range(1200))
+        self.assertGreater(len(choices), 32_767)  # the most a command line holds on Windows
+        task = self.revision_with_a_long_list_of_choices(choices)
+        brief = self.fake.launched[1]["prompt"]
+        self.assertLess(len(brief), 32_767)
+        self.assertNotIn("Choice 7:", brief)
+        self.assertEqual(self.handed(brief, task), choices)
+        # No file of the deck's is there to commit, replace or remove, even if the session is never collected.
+        self.assertEqual(tools.git("status", "--porcelain", "--ignored", cwd=tasks.work(task)), "")
+
+    def test_the_round_is_not_saved_before_its_session_is_launched(self):
+        seen, launch = [], tools.launch
+
+        def noted(*args):
+            saved, = tasks.load_all()
+            seen.append((saved["state"], saved["round"]))
+            return launch(*args)
+
+        with patch("deck.tools.launch", noted):
+            self.revision_with_a_long_list_of_choices()
+        # A deck that stops before the launch starts again from the round it was in, and reads its verdict again.
+        self.assertEqual(seen[1:], [("reviewing", 1)])
+
+    def test_windows_hands_even_a_short_list_of_choices_over_outside_the_brief(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        (tasks.folder({"id": 1}) / "report.md").write_text("## Decisions\n\n- JSON, not TOML.\n", encoding="utf-8")
+        with patch.object(system, "WINDOWS", True):  # the rest of the brief may already near the command line's end
+            brief = self.briefs_of("dev", round=2, choices_object="0a1b")
+        self.assertIn("with `git show 0a1b`", brief)
+        self.assertNotIn("JSON, not TOML", brief)
+
+    def test_retry_after_choices_that_could_not_be_stored_starts_the_revision_not_another_review(self):
+        run = tasks.tree_git
+
+        def refused(cfg, task, *args, **options):
+            if args[0] == "hash-object":
+                raise tools.Hold("git cannot write the object")
+            return run(cfg, task, *args, **options)
+
+        with patch("deck.tasks.tree_git", refused):
+            task = self.revision_with_a_long_list_of_choices()
         self.assertEqual((task["state"], len(self.fake.launched)), ("held", 1))
-        self.assertIn(name, task["reason"])
-        self.assertNotIn("choices_file", task)
-        self.assertEqual((tasks.work(task) / name).read_text(encoding="utf-8"), "The project's own.\n")
-
-    def test_a_name_is_not_recorded_as_the_decks_before_its_file_is_created(self):
-        for stops in (OSError(errno.ELOOP, "A link, not the file itself"), SystemExit()):  # Windows on a link; a deck ending
-            with self.subTest(stops=stops):
-                task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-                with patch.object(system, "open_no_follow", side_effect=stops), self.assertRaises((tools.Hold, SystemExit)):
-                    tasks.write_choices(task, None, "- JSON.")
-                self.assertNotIn("choices_file", task)
-                self.assertNotIn("choices_file", next(saved for saved in tasks.load_all() if saved["id"] == task["id"]))
-
-    def test_another_file_put_at_the_choices_name_is_not_removed(self):
-        task = self.revision_with_choices_in_a_file()
-        handed, head = tasks.work(task) / task["choices_file"], task["head"]
-        other = tasks.work(task) / "other"
-        other.write_text("Not the deck's.\n", encoding="utf-8")
-        other.replace(handed)
-        self.edit(task, "two\n")
-        task, = self.tick("done")
-        self.assertEqual(task["state"], "held")
-        self.assertIn(handed.name, task["reason"])
-        self.assertEqual(handed.read_text(encoding="utf-8"), "Not the deck's.\n")
-        self.assertEqual(tools.git("rev-parse", "HEAD", cwd=tasks.work(task)).strip(), head)
-
-    def test_retry_after_a_taken_choices_name_starts_the_revision_not_another_review(self):
-        name = "DECK_DECISIONS-0a1b2c3d.md"
-        (self.repo / name).write_text("The project's own.\n", encoding="utf-8")
-        tools.git("add", name, cwd=self.repo)
-        tools.git("commit", "-m", "Add decisions", cwd=self.repo)
-        tools.git("push", "origin", "HEAD:main", cwd=self.repo)
-        with patch("deck.tasks.secrets.token_hex", return_value="0a1b2c3d"):
-            task = self.revision_with_choices_in_a_file()
         revision = task["revision"]
         with patch("deck.tasks.begin_review") as review:
             tasks.retry(self.cfg, task)
@@ -2555,50 +2513,6 @@ class TasksTest(ProjectTest):
         review.assert_not_called()
         self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
         self.assertIn(revision.strip(), self.fake.launched[1]["prompt"])
-
-    def test_the_choices_file_is_forgotten_once_removed_so_a_later_file_of_that_name_stays(self):
-        task = self.revision_with_choices_in_a_file()
-        name = task["choices_file"]
-        self.edit(task, "two\n")
-        task, = self.tick("done")
-        self.assertNotIn("choices_file", task)
-        # The name is the project's to use from now on, as when a later Resolve round merges a file of it.
-        (tasks.work(task) / name).write_text("Merged in.\n", encoding="utf-8")
-        tasks.take_report(self.cfg, task)
-        self.assertTrue((tasks.work(task) / name).exists())
-
-    def test_a_round_that_starts_removes_the_choices_file_an_earlier_one_left(self):
-        task = self.revision_with_choices_in_a_file()
-        left = tasks.work(task) / task["choices_file"]
-        tasks.hand_choices(self.cfg, task | {"resolving": {"ref": "origin/main", "sha": "abc"}})
-        self.assertFalse(left.exists())
-
-    def test_a_choices_file_that_cannot_be_removed_holds_the_task_before_anything_is_committed(self):
-        task = self.revision_with_choices_in_a_file()
-        name, head = task["choices_file"], task["head"]
-        self.edit(task, "two\n")
-        unlink = system.unlink_in
-
-        def in_use(entry, folder):
-            if entry == name:
-                raise PermissionError(errno.EACCES, "In use by another process", entry)
-            unlink(entry, folder)
-
-        with patch.object(system, "unlink_in", in_use):
-            task, = self.tick("done")
-        self.assertEqual((task["state"], task["choices_file"]), ("held", name))
-        self.assertIn(name, task["reason"])
-        self.assertEqual(tools.git("rev-parse", "HEAD", cwd=tasks.work(task)).strip(), head)
-        with patch.object(system, "unlink_in", in_use):  # still in use at the first Retry
-            tasks.retry(self.cfg, task)
-            tasks.save(task)
-            task, = self.tick("done")
-        self.assertEqual((task["state"], task["choices_file"]), ("held", name))
-        tasks.retry(self.cfg, task)
-        tasks.save(task)
-        task, = self.tick("done")
-        self.assertEqual((len(self.fake.launched), "choices_file" in task), (2, False))  # collected, by no new session
-        self.assertNotIn(name, tools.git("ls-tree", "--name-only", task["head"], cwd=tasks.work(task)))
 
     def test_the_choices_in_a_report_reach_the_task_page_and_the_pull_request(self):
         decisions = "## Decisions\n\n- JSON, not TOML: the standard library writes it.\n"
