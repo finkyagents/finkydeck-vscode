@@ -600,7 +600,8 @@ class CommandTest(ToolsTest):
         def command():
             with contextlib.suppress(subprocess.TimeoutExpired, tools.Stopping):
                 tools.spawn(["sleep", "30"], timeout=0.2, during=began)
-        with inline_threads(), patch.object(subprocess.Popen, "communicate", stop_as_reaped):
+        with inline_threads(), patch.object(subprocess.Popen, "communicate", stop_as_reaped), \
+                patch.object(system, "began_at", lambda pid: time.time()):  # its start is read, also where ps cannot run
             tools.run_in_thread(result, began, command)
         self.assertEqual((stopped, signalled), ([[]], []))
 

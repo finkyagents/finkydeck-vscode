@@ -67,13 +67,14 @@ def read_so_far(data, output):
 
 
 class Run:
-    """A test run, lint run or review under way, for stop_run: its commands, each with when its leader began, and whether it was
-    stopped. The group id of a command stays its own until the run ends (system.start_reserved), so what an ended command
-    left running is still found. A command whose group no process holds any more is taken off the list."""
+    """A test run, lint run or review under way, for stop_run: its commands, each with when its leader began, None where
+    the system did not say, and whether it was stopped. The group id of a command stays its own until the run ends
+    (system.start_reserved), so what an ended command left running is still found. A command whose group no process holds
+    any more is taken off the list."""
     stopped = False
 
     def __init__(self):
-        self.children: dict[subprocess.Popen, float] = {}
+        self.children: dict[subprocess.Popen, float | None] = {}
         self.releases: list[Callable[[], None]] = []
         self.killed: set[subprocess.Popen] = set()  # the commands a timeout has killed
 
@@ -102,9 +103,9 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
             child = system.start_group(args, **options)
         CHILDREN[child] = time.time()
         if during:
-            # The system's own start time, which still_runs asks for again: the deck may note a command late. The
-            # command is not reaped yet, so its pid is still its own.
-            during.children[child] = system.began_at(child.pid) or CHILDREN[child]
+            # The system's own start time, which still_runs asks for again, and never the deck's clock: the deck may
+            # note a command late. The command is not reaped yet, so its pid is still its own.
+            during.children[child] = system.began_at(child.pid)
         list_children()
     try:
         out, err = child.communicate(timeout=timeout)
@@ -224,6 +225,10 @@ def stop_run(result, wait=5):
             return None
         run.stopped = True
         children = {child: began for child, began in run.children.items() if system.group_alive(child.pid)}
+        # A start time not read at launch: until the leader is reaped its pid is its own, so it can be read now
+        for child, began in children.items():
+            if began is None and child.returncode is None:
+                children[child] = system.began_at(child.pid)
         # With the lock held: spawn neither adds to the list nor lets go of a command meanwhile
         for child in children.keys() - run.killed:  # a timed-out command has had its kill, and its id may not be its own
             end_group(child, system.KILL)
@@ -238,11 +243,12 @@ def stop_run(result, wait=5):
 
 def still_runs(command):
     """Whether anything of a command stop_run could not end still runs. No other process is given a group's id while
-    one of the group is left, but after a restart of the machine one may have it: its leader began at another time."""
+    one of the group is left, but after a restart of the machine one may have it: its leader began at another time.
+    A command whose start was never read counts for as long as its group has a process."""
     if not system.group_alive(command["pid"]):
         return False
     start = system.began_at(command["pid"])  # None once the leader has ended, whatever else of the group runs
-    return start is None or -1 <= command["began"] - start <= 3  # as in reap
+    return start is None or command["began"] is None or -1 <= command["began"] - start <= 3  # as in reap
 
 
 def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None):
