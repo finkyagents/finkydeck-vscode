@@ -120,7 +120,9 @@
 
   // A merge moves a ticket's labels once every blocker is closed. It reads the state of another repository's issue from
   // GitHub's link alone, so one that only the line names keeps the label, and so does a ticket with no blocker left.
-  function unblockedText(flow) {
+  // A decision goes by its Fed by line too, and moves to the owner's label, not to ready.
+  function unblockedText(flow, kind) {
+    if (kind === "decision") return "Its blockers are closed, but it is still blocked: a merge moves a decision on only when the issues on its Fed by line have closed too";
     const blockers = flow.blockers || [];
     return blockers.length && blockers.every((b) => !b.repo || (b.sources || []).includes("github"))
       ? "Its blockers are closed; the deck moves it to ready after the next merge"
@@ -154,7 +156,7 @@
       const why = [...openBlockers(flow).map((b) => `${ref(b)}${b.state ? "" : " (not on this board)"}`),
                    ...(flow.untracked || []).map((text) => `No ticket: ${text}`), ...unreadable(flow)];
       parts.push({ text: blockedText(flow, short), icon: "circle-slash", tone: "bad",
-                   title: why.length ? `${labelled}\n${why.join("\n")}` : unblockedText(flow) });
+                   title: why.length ? `${labelled}\n${why.join("\n")}` : unblockedText(flow, row.kind) });
     }
     if (state === "parked") parts.push({ text: "Parked", icon: "debug-pause", tone: "idle" });
     if (flow.guarded) parts.push({ text: "Guarded", icon: "shield", tone: "ask", title: GUARDED });
