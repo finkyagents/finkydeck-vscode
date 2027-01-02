@@ -2423,6 +2423,28 @@ class TasksTest(ProjectTest):
             self.assertIn(words, brief)
         self.assertNotIn("No locale", brief)
 
+    def test_a_tab_indented_marker_stays_code_in_a_top_level_block(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        (tasks.folder({"id": 1}) / "report.md").write_text(
+            "## Decisions\n\n```\n\t```\n## Retry policy\n```\n- After the block.\n## Assumptions\nNo locale.\n",
+            encoding="utf-8")
+        with patch.object(system, "WINDOWS", False):
+            brief = self.briefs_of("dev", round=2)
+        for words in ("Retry policy", "- After the block."):
+            self.assertIn(words, brief)
+        self.assertNotIn("No locale", brief)
+
+    def test_a_block_left_open_in_a_list_item_ends_where_the_item_does(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        for item in ("- A script:\n  ```\n  run\n", "-\tA script:\n\n\t```\n\trun\n"):
+            with self.subTest(item=item):
+                (tasks.folder({"id": 1}) / "report.md").write_text(
+                    f"## Decisions\n\n{item}\n## Assumptions\nNo locale.\n", encoding="utf-8")
+                with patch.object(system, "WINDOWS", False):
+                    brief = self.briefs_of("dev", round=2)
+                self.assertIn("A script", brief)
+                self.assertNotIn("No locale", brief)
+
     def test_a_long_list_of_choices_reaches_the_revision_in_a_file_that_fits_no_command_line(self):
         choices = "".join(f"- Choice {number}: JSON, not TOML.\n" for number in range(1200))
         self.assertGreater(len(choices), 32_767)  # the most a command line holds on Windows
@@ -2495,6 +2517,45 @@ class TasksTest(ProjectTest):
         self.assertNotIn("choices_file", task)
         self.assertEqual((tasks.work(task) / name).read_text(encoding="utf-8"), "The project's own.\n")
 
+    def test_a_name_is_not_recorded_as_the_decks_before_its_file_is_created(self):
+        for stops in (OSError(errno.ELOOP, "A link, not the file itself"), SystemExit()):  # Windows on a link; a deck ending
+            with self.subTest(stops=stops):
+                task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+                with patch.object(system, "open_no_follow", side_effect=stops), self.assertRaises((tools.Hold, SystemExit)):
+                    tasks.write_choices(task, None, "- JSON.")
+                self.assertNotIn("choices_file", task)
+                self.assertNotIn("choices_file", tasks.load(task["id"]))
+
+    def test_another_file_put_at_the_choices_name_is_not_removed(self):
+        task = self.revision_with_choices_in_a_file()
+        handed, head = tasks.work(task) / task["choices_file"], task["head"]
+        other = tasks.work(task) / "other"
+        other.write_text("Not the deck's.\n", encoding="utf-8")
+        other.replace(handed)
+        self.edit(task, "two\n")
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "held")
+        self.assertIn(handed.name, task["reason"])
+        self.assertEqual(handed.read_text(encoding="utf-8"), "Not the deck's.\n")
+        self.assertEqual(tools.git("rev-parse", "HEAD", cwd=tasks.work(task)).strip(), head)
+
+    def test_retry_after_a_taken_choices_name_starts_the_revision_not_another_review(self):
+        name = "DECK_DECISIONS-0a1b2c3d.md"
+        (self.repo / name).write_text("The project's own.\n", encoding="utf-8")
+        tools.git("add", name, cwd=self.repo)
+        tools.git("commit", "-m", "Add decisions", cwd=self.repo)
+        tools.git("push", "origin", "HEAD:main", cwd=self.repo)
+        with patch("deck.tasks.secrets.token_hex", return_value="0a1b2c3d"):
+            task = self.revision_with_choices_in_a_file()
+        revision = task["revision"]
+        with patch("deck.tasks.begin_review") as review:
+            tasks.retry(self.cfg, task)
+            tasks.save(task)
+            task, = self.tick()
+        review.assert_not_called()
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
+        self.assertIn(revision.strip(), self.fake.launched[1]["prompt"])
+
     def test_the_choices_file_is_forgotten_once_removed_so_a_later_file_of_that_name_stays(self):
         task = self.revision_with_choices_in_a_file()
         name = task["choices_file"]
@@ -2528,6 +2589,11 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], task["choices_file"]), ("held", name))
         self.assertIn(name, task["reason"])
         self.assertEqual(tools.git("rev-parse", "HEAD", cwd=tasks.work(task)).strip(), head)
+        with patch.object(system, "unlink_in", in_use):  # still in use at the first Retry
+            tasks.retry(self.cfg, task)
+            tasks.save(task)
+            task, = self.tick("done")
+        self.assertEqual((task["state"], task["choices_file"]), ("held", name))
         tasks.retry(self.cfg, task)
         tasks.save(task)
         task, = self.tick("done")
