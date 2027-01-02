@@ -117,6 +117,17 @@ class DestinationTest(ApiTest):
         self.assertEqual((task["id"], task["state"], self.fake.launched), (run["id"], "held", []))
         self.assertIn(f"was queued in {self.clone}", task["reason"])
 
+    def test_a_run_keeps_whether_the_issue_was_guarded_for_its_brief(self):
+        call = self.api()
+        for labels, destination, guarded in (((), self.code, False), (("guarded",), self.code, True), ((), self.private, True)):
+            with self.subTest(labels=labels, destination=destination["project"]):
+                self.github.issue(5, "Sort the plan files", "kind:implementation", *labels)
+                code, run = self.run_card(call, destination=destination)
+                self.assertEqual(code, 200, run)
+                task = tasks.get(run["id"])
+                self.assertEqual("## Decisions" in tasks.brief(self.cfg, task | {"branch": "deck/1"}), not guarded)
+                tasks.save(task | {"state": "rejected"})
+
     def test_a_project_removed_while_the_issue_is_assigned_still_leaves_its_task(self):
         call = self.api()
         def edit(*args, **kwargs):

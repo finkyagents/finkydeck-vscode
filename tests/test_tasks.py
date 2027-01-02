@@ -2341,7 +2341,78 @@ class TasksTest(ProjectTest):
         self.assertNotIn("## Why the change", research)  # a research note's pull request carries the note
         for brief in (dev, research):  # a question about the code's shape shows that shape
             self.assertIn("code shape, flow or structure", brief)
-            self.assertIn("preview", brief)
+            self.assertIn("each option's own shape in that option's description", " ".join(brief.split()))
+
+    ROUNDS = ({}, {"round": 2}, {"round": 2, "resolving": {"ref": "origin/main", "sha": "abc"}},
+              {"round": 2, "fixing": {"head": "abc", "checks": []}})
+
+    def briefs_of(self, kind, skill="", **changed):
+        """The brief of a task of `kind`, with its spaces and line breaks as single spaces."""
+        self.cfg["projects"]["demo"]["workflows"] = {kind: skill} if skill else {}
+        task = {"id": 1, "project": "demo", "kind": kind, "title": "A title", "prompt": "What to do", "branch": "deck/1", "round": 1,
+                "spec_path": "specs/a.md", "pr": "https://github.com/o/r/pull/7"} | changed
+        with patch("deck.tasks.failed_checks", return_value="- links"):
+            return " ".join(tasks.brief(self.cfg, task).split())
+
+    def test_no_brief_asks_for_a_preview(self):
+        # Claude Code refuses a question with previews where it shows an option's label and description alone.
+        for kind, skill in (("dev", ""), ("dev", "build-it"), ("research", ""), ("research", "read-up"), ("spec", "write-spec"),
+                            ("decision", "decide"), ("command", "")):
+            for changed in self.ROUNDS:
+                with self.subTest(kind=kind, skill=skill, changed=changed):
+                    self.assertNotIn("preview", self.briefs_of(kind, skill, **changed).lower())
+
+    def test_a_first_dev_round_says_when_to_ask_and_lists_the_choices_it_made(self):
+        for skill in ("", "build-it"):
+            for changed in ({}, {"issue": 7, "guarded": False}):
+                with self.subTest(skill=skill, changed=changed):
+                    brief = self.briefs_of("dev", skill, **changed)
+                    for words in ("Ask the owner, with AskUserQuestion, before", "beyond the task", "acceptance check you cannot meet",
+                                  "security, credentials, money", "published or sent", "deletes data", "costly to undo",
+                                  "For any other choice, take the option you would recommend",
+                                  "under `## Decisions`: the choice, the other option and why", '"None."'):
+                        self.assertIn(words, brief)
+
+    def test_only_a_first_round_of_unguarded_development_decides_without_the_owner(self):
+        cases = [("dev", {"issue": 7, "guarded": True}),
+                 ("dev", {"issue": 7}),  # nobody read its labels: a typed number, or one queued by an older deck
+                 ("research", {}), ("spec", {}), ("decision", {}), *(("dev", changed) for changed in self.ROUNDS[1:])]
+        for kind, changed in cases:
+            with self.subTest(kind=kind, changed=changed):
+                brief = self.briefs_of(kind, "a-skill", **changed)
+                self.assertNotIn("the option you would recommend", brief)
+                self.assertNotIn("## Decisions", brief)
+
+    def test_a_revision_round_keeps_the_choices_the_earlier_report_lists(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        kept = tasks.folder({"id": 1}) / "report.md"
+        kept.write_text("# Add\n\n## Decisions\n\n- JSON, not TOML: one reader.\n```\n# a comment\n```\n- No retry.\n\n"
+                        "## Assumptions\nNo locale.\n", encoding="utf-8")
+        brief = self.briefs_of("dev", round=2)
+        self.assertIn("> - JSON, not TOML: one reader. > ``` > # a comment > ``` > - No retry.", brief)
+        self.assertIn("Keep them under `## Decisions` in the new report", brief)
+        self.assertNotIn("No locale", brief)
+        self.assertNotIn("one reader", self.briefs_of("dev"))  # a first round makes its own
+        for none in ("## Decisions\nNone.\n", "## Decisions\n\n## Assumptions\nNo locale.\n", "Did the work.\n"):
+            with self.subTest(none=none):
+                kept.write_text(none, encoding="utf-8")
+                self.assertNotIn("## Decisions", self.briefs_of("dev", round=2))
+
+    def test_the_choices_in_a_report_reach_the_task_page_and_the_pull_request(self):
+        decisions = "## Decisions\n\n- JSON, not TOML: the standard library writes it.\n"
+        report = f"# Add the parser\n\n## Why the change\nConfig files need reading.\n\n{decisions}"
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        kept = tasks.folder(task) / "report.md"
+        kept.write_text(report, encoding="utf-8")
+        self.assertIn(decisions, web.task_detail(self.cfg, task)["report"])
+        self.assertIn(decisions, tasks.pr_text(self.cfg, task)[1])
+        # A choice that names something private holds the task like any other line of the report.
+        kept.write_text(f"{report}- Kept REF-A5 apart.\n", encoding="utf-8")
+        with self.assertRaisesRegex(tools.Hold, "the pull request's body"):
+            tasks.accept(self.cfg, task)
+        self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
 
     def test_the_built_in_dev_and_research_briefs_carry_a_whole_workflow(self):
         dev = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt") | {"branch": "deck/1"}
@@ -3870,7 +3941,8 @@ class TasksTest(ProjectTest):
         tasks.ticket(self.cfg, task, "Use library X")
         self.assertEqual(self.fake.api, [["POST", "/repos/acme/widgets/issues", {"title": "Use library X", "body": "Library X wins.\n"}]])
         research, dev = tasks.load_all()
-        self.assertEqual((dev["kind"], dev["issue"], dev["state"]), ("dev", 12, "queued"))
+        # The deck opened the issue itself, with no label: it is known not to be guarded.
+        self.assertEqual((dev["kind"], dev["issue"], dev["state"], dev["guarded"]), ("dev", 12, "queued", False))
         self.assertIn("Library X wins.", dev["prompt"])
         self.assertEqual(research["tickets"], [{"url": "https://github.com/o/r/issues/12", "task": 2}])
         self.assertEqual(tasks.report(research), "Library X wins.\n")
@@ -4408,7 +4480,7 @@ class TasksTest(ProjectTest):
         self.assertIn("Which parts are in the cut?\n  - Parser: REF-A3\n\nAccept the risk?\n\n  - Yes: Record it",
                       task["asked"])
         self.assertIn("step 59", task["asked"])
-        # The task page shows the previews; the sidebar card, which keeps only the end of what it is given,
+        # The task page shows the shapes; the sidebar card, which keeps only the end of what it is given,
         # gets the questions without them, so the question and its options stay on the card.
         self.assertEqual(task["asked_card"], "Which parts are in the cut?\n  - Parser: REF-A3\n\nAccept the risk?\n  - Yes: Record it")
         self.edit(task, "one\n")
