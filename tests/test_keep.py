@@ -416,33 +416,36 @@ class KeepTest(ProjectTest):
         self.assertEqual(self.in_order(), [41])
         self.assertNotIn("acme/widgets#33", [edit[0] for edit in self.fake.edits()])
 
+    def switched_off_during_the_last_history_check(self, switch, name, number):
+        """One pass with the switch turned off, on another thread, during the scan made just before the ticket
+        `number` is reserved. Whether the ticket was reserved by the time each switch-off returned."""
+        switch(self.cfg, name, True)
+        real_had, scans, reserved = keep.had_task, [], []
+
+        def off():
+            switch(self.cfg, name, False)
+            reserved.append(bool(tasks.STARTING) or number in self.issues())
+        other = threading.Thread(target=off)
+
+        def had_task(cfg, all_tasks):
+            scans.append(None)
+            if len(scans) == 2:  # the pass's own scan came first: this one is just before the reservation
+                other.start()
+                other.join(1)
+            return real_had(cfg, all_tasks)
+        with patch.object(keep, "had_task", had_task):
+            keep.tick(self.cfg, self.stop)
+        other.join(30)
+        return reserved
+
     def test_switching_off_during_the_last_history_check_never_returns_before_the_ticket_is_reserved(self):
         self.cfg["max_parallel"] = 1
         self.ticket(31)
         self.ticket(32)
         board.view(self.cfg, "acme/1")
-        real_had = keep.had_task
-        kinds = (("epic", keep.switch, "PVTI_30"), ("project", keep.switch_project, "widgets"))
-        for number, (kind, switch, name) in zip((31, 32), kinds):
-            with self.subTest(kind):
-                switch(self.cfg, name, True)
-                scans, reserved = [], []
-
-                def off():
-                    switch(self.cfg, name, False)
-                    reserved.append(bool(tasks.STARTING) or number in self.issues())
-                other = threading.Thread(target=off)
-
-                def had_task(cfg, all_tasks):
-                    scans.append(None)
-                    if len(scans) == 2:  # the pass's own scan came first: this one is just before the reservation
-                        other.start()
-                        other.join(1)
-                    return real_had(cfg, all_tasks)
-                with patch.object(keep, "had_task", had_task):
-                    keep.tick(self.cfg, self.stop)
-                other.join(30)
-                self.assertEqual(reserved, [True])  # switched off only once the ticket was already reserved
+        for number, switch, name in ((31, keep.switch, "PVTI_30"), (32, keep.switch_project, "widgets")):
+            with self.subTest(name):
+                self.assertEqual(self.switched_off_during_the_last_history_check(switch, name, number), [True])
                 self.finish(number)
 
     def test_an_epics_switch_and_its_projects_never_start_one_ticket_twice(self):
