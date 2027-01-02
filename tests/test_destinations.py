@@ -161,6 +161,23 @@ class DestinationTest(ApiTest):
                 brief = tasks.brief(self.cfg, tasks.get(made["id"]) | {"branch": "deck/1"})
                 self.assertEqual("## Decisions" in brief, decides)
 
+    def test_labels_read_before_a_config_change_do_not_unguard_the_task(self):
+        call = self.api()
+        read = github.issue_labels
+        self.github.issue(5, "Sort the plan files", "kind:implementation")
+        project, labels = self.cfg["projects"]["demo"], self.cfg["labels"]
+        for table, key, value in ((project, "issues_repo", "acme/elsewhere"), (labels, "guarded", "hands-off")):
+            def reloaded(*args, table=table, key=key, value=value):
+                got = read(*args)
+                table[key] = value  # what a reload does while GitHub answers
+                return got
+
+            with self.subTest(key=key), patch.dict(table), patch.object(github, "issue_labels", reloaded):
+                code, made = call("/api/task", "POST", {"project": "demo", "kind": "dev", "title": "T", "prompt": "P",
+                                                        "issue": 5})
+                self.assertEqual(code, 200, made)
+                self.assertNotIn("## Decisions", tasks.brief(self.cfg, tasks.get(made["id"]) | {"branch": "deck/1"}))
+
     def test_a_project_removed_while_the_issue_is_assigned_still_leaves_its_task(self):
         call = self.api()
         def edit(*args, **kwargs):

@@ -2388,7 +2388,8 @@ class TasksTest(ProjectTest):
         kept = tasks.folder({"id": 1}) / "report.md"
         kept.write_text("# Add\n\n## Decisions\n\n- JSON, not TOML: one reader.\n```\n# a comment\n```\n- No retry.\n\n"
                         "## Assumptions\nNo locale.\n", encoding="utf-8")
-        brief = self.briefs_of("dev", round=2)
+        with patch.object(system, "WINDOWS", False):  # where a brief quotes a short list
+            brief = self.briefs_of("dev", round=2)
         self.assertIn("> - JSON, not TOML: one reader. > ``` > # a comment > ``` > - No retry.", brief)
         self.assertIn("Keep them under `## Decisions` in the new report", brief)
         self.assertNotIn("No locale", brief)
@@ -2402,9 +2403,12 @@ class TasksTest(ProjectTest):
         tasks.folder({"id": 1}).mkdir(parents=True)
         (tasks.folder({"id": 1}) / "report.md").write_text(
             "## Decisions\n\n- A script:\n  ~~~~sh\n## Retry policy\n~~~\n## Still the script\n  ~~~~\n- After the block.\n\n"
-            "```\n## In the last block\n```\n- The last.\n## Assumptions\nNo locale.\n", encoding="utf-8")
-        brief = self.briefs_of("dev", round=2)
-        for words in ("Retry policy", "Still the script", "- After the block.", "In the last block", "- The last."):
+            "```\n## In the last block\n```\n"
+            "```sh\n    ```\n## Indented marker\n```\n- The last.\n## Assumptions\nNo locale.\n", encoding="utf-8")
+        with patch.object(system, "WINDOWS", False):
+            brief = self.briefs_of("dev", round=2)
+        for words in ("Retry policy", "Still the script", "- After the block.", "In the last block", "Indented marker",
+                      "- The last."):
             self.assertIn(words, brief)
         self.assertNotIn("No locale", brief)
 
@@ -2418,15 +2422,43 @@ class TasksTest(ProjectTest):
         self.fake.verdicts = ["REVISE"]
         while len(self.fake.launched) < 2:
             task, = self.tick("done")
-        brief, handed = self.fake.launched[1]["prompt"], tasks.work(task) / "DECK_DECISIONS.md"
+        brief = self.fake.launched[1]["prompt"]
+        handed, = tasks.work(task).glob("DECK_DECISIONS*.md")
         self.assertLess(len(brief), 32_767)
-        self.assertIn("DECK_DECISIONS.md", brief)
+        self.assertIn(handed.name, brief)
         self.assertNotIn("Choice 7:", brief)
         self.assertEqual(handed.read_text(encoding="utf-8"), choices.strip() + "\n")
         self.edit(task, "two\n")
         task, = self.tick("done")
         self.assertFalse(handed.exists())
-        self.assertNotIn("DECK_DECISIONS.md", tools.git("ls-tree", "--name-only", task["head"], cwd=tasks.work(task)))
+        self.assertNotIn("DECK_DECISIONS", tools.git("ls-tree", "--name-only", task["head"], cwd=tasks.work(task)))
+
+    def test_windows_hands_even_a_short_list_of_choices_over_in_a_file(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        (tasks.folder({"id": 1}) / "report.md").write_text("## Decisions\n\n- JSON, not TOML.\n", encoding="utf-8")
+        with patch.object(system, "WINDOWS", True):  # the rest of the brief may already near the command line's end
+            brief = self.briefs_of("dev", round=2, choices_file="DECK_DECISIONS-0a1b.md")
+        self.assertIn("Read them in DECK_DECISIONS-0a1b.md", brief)
+        self.assertNotIn("JSON, not TOML", brief)
+
+    def test_a_file_the_project_tracks_under_the_choices_name_stays(self):
+        (self.repo / "DECK_DECISIONS.md").write_text("The project's own.\n", encoding="utf-8")
+        tools.git("add", "DECK_DECISIONS.md", cwd=self.repo)
+        tools.git("commit", "-m", "Add decisions", cwd=self.repo)
+        tools.git("push", "origin", "HEAD:main", cwd=self.repo)
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        (tasks.work(task) / tasks.REPORT).write_text("# Add\n\n## Decisions\n\n" + "- JSON.\n" * 900, encoding="utf-8")
+        self.fake.verdicts = ["REVISE"]
+        while len(self.fake.launched) < 2:
+            task, = self.tick("done")
+        own = tasks.work(task) / "DECK_DECISIONS.md"
+        self.assertEqual(own.read_text(encoding="utf-8"), "The project's own.\n")
+        self.edit(task, "two\n")
+        task, = self.tick("done")
+        self.assertEqual(own.read_text(encoding="utf-8"), "The project's own.\n")
+        self.assertIn("DECK_DECISIONS.md", tools.git("ls-tree", "--name-only", task["head"], cwd=tasks.work(task)))
 
     def test_the_choices_in_a_report_reach_the_task_page_and_the_pull_request(self):
         decisions = "## Decisions\n\n- JSON, not TOML: the standard library writes it.\n"
