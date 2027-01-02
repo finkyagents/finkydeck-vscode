@@ -1404,7 +1404,8 @@ function collapsedBands(raw) {
 }
 
 // The board's filters that take several values. Each holds a list, with "" for the cards that have none: no area, no epic.
-const LISTS = ["kind", "priority", "area", "milestone", "epic"];
+// `stands` names places of STANDS, and has no "": a card in none of them is no open ticket, or one already worked.
+const LISTS = ["status", "stands", "kind", "type", "priority", "area", "milestone", "epic"];
 // A value is not cut short, as a part of a name would match none. Nor is a list cut to a count: a tab carries its filters
 // from board to board, so a cut would drop a value ticked on another board.
 const namesIn = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((name) => typeof name === "string"))];
@@ -1417,7 +1418,8 @@ function boardFilter(raw) {
   const text = (key) => (raw && typeof raw[key] === "string" ? raw[key].trim().slice(0, 200) : "");
   const list = (key) => namesIn(raw && (raw[key] && typeof raw[key] === "string" ? [raw[key]] : raw[key]));
   const group = raw && GROUPS.includes(raw.group) ? raw.group : raw && raw.lanes === true ? "epic" : "status";
-  return { q: text("q"), assignee: ASSIGNEES.includes(text("assignee")) ? text("assignee") : "", kind: list("kind"),
+  return { q: text("q"), assignee: ASSIGNEES.includes(text("assignee")) ? text("assignee") : "",
+           status: list("status"), stands: list("stands").filter((place) => Object.hasOwn(STANDS, place)), kind: list("kind"), type: list("type"),
            priority: list("priority"), area: namesIn(raw && raw.area), milestone: list("milestone"), epic: list("epic").filter((key) => !key || EPIC_KEY.test(key)),
            group, lanes: group === "epic", allDone: Boolean(raw && raw.allDone === true),
            laneDone: laneKeys(raw && raw.laneDone).slice(0, 100), collapsed: collapsedBands(raw && raw.collapsed),
@@ -1447,13 +1449,14 @@ const groupsByArea = (fields) => Boolean(fields && fields.area && fields.area.id
 const epicCards = (rows) => rows.filter((row) => row.sub && row.sub.total && ownKey(row));
 
 // The values this board has for each filter that takes several, beside "" for none.
-/** @param {any[]} rows @param {any} fields @returns {{ kind: string[], priority: string[], area: string[], milestone: string[], epic: string[] }} */
+/** @param {any[]} rows @param {any} fields @returns {{ status: string[], stands: string[], kind: string[], type: string[], priority: string[], area: string[], milestone: string[], epic: string[] }} */
 function filterValues(rows, fields) {
   const distinct = (pick) => [...new Set(rows.map(pick).filter(Boolean))].sort();
   const names = (field) => [...new Set(((field && field.options) || []).map((o) => o.name))];
   // An epic is also one by its own card, though none of its sub-issues is on the board.
   const epic = [...new Set([...distinct(epicOf), ...epicCards(rows).map(ownKey)])].sort();
-  return { kind: distinct(cardKind), priority: names(fields && fields.priority), area: names(fields && fields.area), milestone: distinct((row) => row.milestone), epic };
+  // Every place, whether or not a ticket stands there now: one set aside when its last ticket left would show every card.
+  return { status: names(fields && fields.status), stands: Object.keys(STANDS), kind: distinct(cardKind), type: distinct((row) => row.issue_type), priority: names(fields && fields.priority), area: names(fields && fields.area), milestone: distinct((row) => row.milestone), epic };
 }
 
 // The part of a saved filter that applies to a board with these `values`: a value it does not have, such as a renamed
@@ -1462,10 +1465,11 @@ function filterValues(rows, fields) {
 // of a card for each list in force: the card has one of its values, or none of the board's where the list has "".
 function filterInForce(saved, values, fields) {
   const named = (field) => new Map(((field && field.options) || []).map((o) => [o.id, o.name]));
-  const areas = named(fields && fields.area), priorities = named(fields && fields.priority);
+  const areas = named(fields && fields.area), priorities = named(fields && fields.priority), statuses = named(fields && fields.status);
   // A card is told by its option's id, as the name it was read with may be from before a rename. An epic is in its own
   // choice, beside its parent's.
-  const read = { kind: (row) => [cardKind(row)], priority: (row) => [priorities.get(row.priority_id) || row.priority], area: (row) => [areas.get(row.area_id)],
+  const read = { status: (row) => [statuses.get(row.status_id)], stands: (row) => Object.keys(STANDS).filter((place) => STANDS[place](row)),
+                 kind: (row) => [cardKind(row)], type: (row) => [row.issue_type], priority: (row) => [priorities.get(row.priority_id) || row.priority], area: (row) => [areas.get(row.area_id)],
                  milestone: (row) => [row.milestone], epic: (row) => [epicOf(row), ownKey(row)] };
   /** @type {Record<string, string[]>} */
   const lists = {};
@@ -1515,6 +1519,19 @@ function flowRank(row) {
 // A ticket someone works already: a deck task, or an open pull request made in or outside the deck.
 const worked = (row) => Boolean(row.task) || (row.prs || []).some((p) => p && p.state === "OPEN");
 
+// The places the Stands filter names, each with its test of a card. A ticket can be in several, and a card that is no open
+// ticket is in none. Ready says that it can start, as on its card, and Not triaged that nobody has decided on it: neither
+// once someone works it, when it is under Working by readiness.
+/** @type {Record<string, (row: any) => boolean>} */
+const STANDS = {
+  ready: (row) => standing(row) === "ready" && !worked(row),
+  blocked: (row) => standing(row) === "blocked",
+  parked: (row) => standing(row) === "parked",
+  guarded: (row) => Boolean(flowOf(row) && flowOf(row).guarded),
+  owner: (row) => Boolean(flowOf(row) && flowOf(row).needs_owner),
+  untriaged: (row) => standing(row) === "" && !worked(row),
+};
+
 // By number, then repository and item: tickets of two repositories can share a number, and Run ready's cap must cut
 // them the same whatever order the rows came in.
 const textOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -1524,9 +1541,9 @@ function laneTickets(rows) {
   const open = rows.filter((row) => flowOf(row));
   const starts = (row) => Boolean(flowOf(row)) && flowOf(row).batch === true && !worked(row);
   return {
-    ready: open.filter((row) => standing(row) === "ready" && !worked(row)).length,
-    blocked: open.filter((row) => standing(row) === "blocked").length,
-    guarded: open.filter((row) => flowOf(row).guarded).length,
+    ready: open.filter(STANDS.ready).length,
+    blocked: open.filter(STANDS.blocked).length,
+    guarded: open.filter(STANDS.guarded).length,
     running: rows.filter((row) => row.task).length,
     batch: open.filter(starts)
       .sort(ticketOrder).map((row) => ({ item: row.item, number: row.number, title: String(row.title || "") })),

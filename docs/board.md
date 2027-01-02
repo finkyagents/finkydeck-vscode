@@ -92,20 +92,38 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   it. In every column but Done, ready tickets come first and blocked and parked
   ones last, dimmed.
 - **Search and filters:** search by number or title in the toolbar. **Filters** opens the rest: assignee
-  (anyone, you, unassigned), kind, priority, milestone, epic and, on a board that [names an area field](#a-tickets-area),
-  area. Press it again, or `Escape`, to put them away. The button counts the selections, and each stays below the toolbar
+  (anyone, you, unassigned), status, where a ticket stands, kind, issue type, priority, milestone, epic and, on a board that
+  [names an area field](#a-tickets-area), area. Press it again, or `Escape`, to put them away. The button counts the selections, and each stays below the toolbar
   as a button that removes it. **Clear filters** removes them all, and the search. A filter the board has no choice for,
   such as milestone where no card has one, is not offered.
-- **Several values at once:** kind, priority, milestone, epic and area have a checkbox for each value. Tick as many as you
+- **Several values at once:** every filter but assignee has a checkbox for each value. Tick as many as you
   want: a card with any of a filter's ticked values shows, if it matches the other filters too. So two epics, two milestones
   and the area Engine show the cards of either epic that are in either milestone and in Engine. An epic's own card counts
   as one of its epic.
-- **Cards with none:** the last checkbox of each is **No kind**, **No priority**, **No milestone**, **No epic** or
-  **No area**. Alone it finds the tickets nobody has given one yet, and it can be ticked beside others. **No epic** leaves
+- **Status** keeps the cards of the columns you tick. Every column stays in its place: one you leave out shows its name and no
+  cards. To hide Done altogether, turn off **Show done** under **View**.
+- **Stands** keeps the open tickets that stand in a place you tick. A ticket can be in more than one. Epics, pull requests,
+  drafts and closed issues are in none, so any tick here hides them.
+  - **Ready**: it can start, and no deck task or open pull request works it yet.
+  - **Blocked**: it is labelled blocked, or labelled ready while it still waits on a blocker. One with another label or none
+    that a GitHub link holds stays where its label puts it, though its card shows **Blocked by** too.
+  - **Parked** and **Guarded**: it has that label.
+  - **Waits for the owner**: it has the label for a decision of yours (`labels.owner`), whatever else holds it. This is the
+    ticket's label. What a deck task asks you is under **2 need you**, below.
+  - **Not triaged**: it has no ready, blocked or parked label, and no deck task or open pull request works it. A ticket that
+    waits for the owner is often here too.
+
+  These follow **By readiness**, described under **View** below: **Parked** leaves that column alone, and **Blocked** leaves Next,
+  the later rounds and Waits elsewhere. A ticket that someone works, or whose Status says that it is in progress or in review,
+  is under Working there.
+- **Type** is the issue type, such as Bug. It is offered only where a card has one: the deck reads issue types on a
+  [board of a repository's issues](#a-personal-accounts-board), not from a GitHub Project.
+- **Cards with none:** the last checkbox of each but Stands is **No status**, **No kind**, **No type**, **No priority**,
+  **No milestone**, **No epic** or **No area**. Alone it finds the tickets nobody has given one yet, and it can be ticked beside others. **No epic** leaves
   out the epics themselves. Where the board has a value of its own by that name, such as an area called **No area**, the
   checkbox for cards with none reads **No area (not set)**.
 - **A value the board no longer has** is left out of its filter, so it hides no cards, and a line above the cards names it:
-  an area or a priority someone renamed on GitHub, a milestone that no card has now, an epic with neither its own card nor a sub-issue
+  a Status, an area or a priority someone renamed on GitHub, a milestone or an issue type that no card has now, an epic with neither its own card nor a sub-issue
   on the board. Tick the new name, if there is one, and press **Remove from the filters** to drop the old one. A board without the
   whole filter, such as one with no area field that you pick in the same tab, names what it sets aside in the same way. What
   you leave there applies again on a board that has it.
