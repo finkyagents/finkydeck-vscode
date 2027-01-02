@@ -2412,6 +2412,17 @@ class TasksTest(ProjectTest):
             self.assertIn(words, brief)
         self.assertNotIn("No locale", brief)
 
+    def test_an_indented_marker_stays_code_when_the_block_opened_with_an_indent(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        (tasks.folder({"id": 1}) / "report.md").write_text(
+            "## Decisions\n\n- A script:\n\n ```\n    ```\n## Retry policy\n ```\n- After the block.\n"
+            "## Assumptions\nNo locale.\n", encoding="utf-8")
+        with patch.object(system, "WINDOWS", False):
+            brief = self.briefs_of("dev", round=2)
+        for words in ("Retry policy", "- After the block."):
+            self.assertIn(words, brief)
+        self.assertNotIn("No locale", brief)
+
     def test_a_long_list_of_choices_reaches_the_revision_in_a_file_that_fits_no_command_line(self):
         choices = "".join(f"- Choice {number}: JSON, not TOML.\n" for number in range(1200))
         self.assertGreater(len(choices), 32_767)  # the most a command line holds on Windows
@@ -2459,6 +2470,64 @@ class TasksTest(ProjectTest):
         task, = self.tick("done")
         self.assertEqual(own.read_text(encoding="utf-8"), "The project's own.\n")
         self.assertIn("DECK_DECISIONS.md", tools.git("ls-tree", "--name-only", task["head"], cwd=tasks.work(task)))
+
+    def revision_with_choices_in_a_file(self):
+        """Run a dev task up to its revision round's session, whose list of earlier choices is too long for its brief."""
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        (tasks.work(task) / tasks.REPORT).write_text("# Add\n\n## Decisions\n\n" + "- JSON.\n" * 900, encoding="utf-8")
+        self.fake.verdicts = ["REVISE"]
+        while len(self.fake.launched) < 2 and task["state"] != "held":
+            task, = self.tick("done")
+        return task
+
+    def test_a_file_already_under_a_new_choices_name_is_neither_replaced_nor_removed(self):
+        name = "DECK_DECISIONS-0a1b2c3d.md"
+        (self.repo / name).write_text("The project's own.\n", encoding="utf-8")
+        tools.git("add", name, cwd=self.repo)
+        tools.git("commit", "-m", "Add decisions", cwd=self.repo)
+        tools.git("push", "origin", "HEAD:main", cwd=self.repo)
+        with patch("deck.tasks.secrets.token_hex", return_value="0a1b2c3d"):
+            task = self.revision_with_choices_in_a_file()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("held", 1))
+        self.assertIn(name, task["reason"])
+        self.assertNotIn("choices_file", task)
+        self.assertEqual((tasks.work(task) / name).read_text(encoding="utf-8"), "The project's own.\n")
+
+    def test_the_choices_file_is_forgotten_once_removed_so_a_later_file_of_that_name_stays(self):
+        task = self.revision_with_choices_in_a_file()
+        name = task["choices_file"]
+        self.edit(task, "two\n")
+        task, = self.tick("done")
+        self.assertNotIn("choices_file", task)
+        # The name is the project's to use from now on, as when a later Resolve round merges a file of it.
+        (tasks.work(task) / name).write_text("Merged in.\n", encoding="utf-8")
+        tasks.take_report(self.cfg, task)
+        self.assertTrue((tasks.work(task) / name).exists())
+
+    def test_a_round_that_starts_removes_the_choices_file_an_earlier_one_left(self):
+        task = self.revision_with_choices_in_a_file()
+        left = tasks.work(task) / task["choices_file"]
+        tasks.hand_choices(self.cfg, task | {"resolving": {"ref": "origin/main", "sha": "abc"}})
+        self.assertFalse(left.exists())
+
+    def test_a_choices_file_that_cannot_be_removed_holds_the_task_before_anything_is_committed(self):
+        task = self.revision_with_choices_in_a_file()
+        name, head = task["choices_file"], task["head"]
+        self.edit(task, "two\n")
+        unlink = system.unlink_in
+
+        def in_use(entry, folder):
+            if entry == name:
+                raise PermissionError(errno.EACCES, "In use by another process", entry)
+            unlink(entry, folder)
+
+        with patch.object(system, "unlink_in", in_use):
+            task, = self.tick("done")
+        self.assertEqual((task["state"], task["choices_file"]), ("held", name))
+        self.assertIn(name, task["reason"])
+        self.assertEqual(tools.git("rev-parse", "HEAD", cwd=tasks.work(task)).strip(), head)
 
     def test_the_choices_in_a_report_reach_the_task_page_and_the_pull_request(self):
         decisions = "## Decisions\n\n- JSON, not TOML: the standard library writes it.\n"

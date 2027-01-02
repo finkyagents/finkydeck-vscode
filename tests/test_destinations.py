@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from test_web import ApiTest
 
-from deck import board, config, github, keep, tasks, tools
+from deck import board, config, github, keep, tasks, tools, web
 
 CODE, PRIVATE = "acme/code", "acme/widgets"
 
@@ -177,6 +177,28 @@ class DestinationTest(ApiTest):
                                                         "issue": 5})
                 self.assertEqual(code, 200, made)
                 self.assertNotIn("## Decisions", tasks.brief(self.cfg, tasks.get(made["id"]) | {"branch": "deck/1"}))
+
+    def test_a_guarded_label_changed_and_changed_back_during_a_lookup_does_not_unguard_the_task(self):
+        call = self.api()
+        read, classify = github.issue_labels, web.issue_guard
+        self.github.issue(5, "Sort the plan files", "kind:implementation", "guarded")
+        labels = self.cfg["labels"]
+
+        def reloaded(*args):
+            got = read(*args)
+            labels["guarded"] = "hands-off"  # one reload while GitHub answers
+            return got
+
+        def reloaded_back(*args):
+            try:
+                return classify(*args)
+            finally:
+                labels["guarded"] = "guarded"  # another, before the task is queued
+
+        with patch.dict(labels), patch.object(github, "issue_labels", reloaded), patch.object(web, "issue_guard", reloaded_back):
+            code, made = call("/api/task", "POST", {"project": "demo", "kind": "dev", "title": "T", "prompt": "P", "issue": 5})
+        self.assertEqual(code, 200, made)
+        self.assertNotIn("## Decisions", tasks.brief(self.cfg, tasks.get(made["id"]) | {"branch": "deck/1"}))
 
     def test_a_project_removed_while_the_issue_is_assigned_still_leaves_its_task(self):
         call = self.api()
