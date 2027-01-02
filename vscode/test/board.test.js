@@ -1127,6 +1127,16 @@ test("a blocked ticket is told to wait for a merge only when its line or a link 
   }
 });
 
+test("a blocked decision whose blockers are closed is not told that a merge makes it ready", async (t) => {
+  for (const blockers of [[], [{ repo: null, number: 9, state: "CLOSED", sources: ["github"] }]]) {
+    const flow = { state: "blocked", blockers, batch: false, why: "" };
+    const board = await epicTab(t, [epicRows[0], { ...epicRows[1], kind: "decision", flow }]);
+    const said = board.at("card-PVTI_2").within().map((/** @type {any} */ node) => node.attributes.title || "").join("\n");
+    assert.match(said, /Fed by/);
+    assert.doesNotMatch(said, /ready/);
+  }
+});
+
 test("an epic's card and drawer start its ready tickets as one confirmed batch, once however often they are pressed", async (t) => {
   const board = await epicTab(t, epicRows);
   assert.match(board.at("card-run-PVTI_1").textContent, /Run ready \(2\)/);

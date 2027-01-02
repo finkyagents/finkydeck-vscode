@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from support import ProjectTest, link_nodes
 
-from deck import tasks, tools
+from deck import parents, tasks, tools
 
 OURS, SITE = "acme/widgets", "acme/site"
 
@@ -56,9 +56,26 @@ class UnblockTest(ProjectTest):
         self.ticket(44, "No such line\n", (OURS, 41, "CLOSED"))
         self.assertEqual(self.moved(), dict.fromkeys((42, 43, 44), "ready-for-agent"))
 
-    def test_a_link_read_before_github_showed_the_close_does_not_keep_the_ticket_blocked(self):
+    def test_a_link_still_open_on_a_closed_issue_holds_its_ticket_until_github_shows_the_close(self):
         self.ticket(42, "**Blocked by:** #40\n", ("Acme/Widgets", 40, "OPEN"))
-        self.assertEqual(self.moved(), {42: "ready-for-agent"})
+        self.ticket(43, "**Blocked by:** #40\n")
+        task = self.merged()
+        tasks.unblock(self.cfg, task)
+        self.assertEqual((task["unblock"], task["unblocked"]), ("pending", [43]))
+        self.assertIn("#42", task["unblock_error"])
+        del self.fake.blocked_rows[1]  # it has the ready label now
+        self.fake.links["I_42"] = link_nodes((OURS, 40, "CLOSED"))
+        tasks.unblock(self.cfg, task)
+        self.assertEqual((task["unblock"], task["unblocked"]), ("done", [42, 43]))
+
+    def test_deck_parents_says_what_it_unblocked_before_it_reports_a_link_behind(self):
+        self.ticket(42, "**Blocked by:** #40\n", (OURS, 40, "OPEN"))
+        self.ticket(43, "**Blocked by:** #40\n")
+        said = []
+        with patch.object(parents, "finished", lambda _: []), self.assertRaisesRegex(tools.Hold, "#42"):
+            for line, _ in parents.sweep(self.cfg["labels"], OURS, {}, True):
+                said.append(line)
+        self.assertEqual(said, [f"{OURS}: unblocked #43"])
 
     def test_a_closed_link_in_another_repository_counts_and_a_line_alone_there_does_not(self):
         self.ticket(42, "**Blocked by:** nothing\n", (SITE, 5, "CLOSED"))

@@ -874,14 +874,16 @@ class BoardTest(ProjectTest):
         self.ticket(14, "#40", (site, 6, "OPEN"))
         self.ticket(15, "#40", None)
         self.ticket(16, "acme/site#5")
-        tickets = {number: self.github.items[f"PVTI_{number}"]["content"] for number in range(11, 17)}
+        self.ticket(17, "nothing", (ours, 41, "OPEN"))  # closed, on no board, and the link not yet showing it
+        self.fake.issue_states = {40: "CLOSED", 41: "CLOSED", 50: "OPEN"}
+        tickets = {number: self.github.items[f"PVTI_{number}"]["content"] for number in range(11, 18)}
         for number, content in tickets.items():
             content["labels"]["nodes"][1] = {"name": "blocked"}
             self.fake.blocked_rows.append({"number": number, "body": content["body"], "labels": content["labels"]["nodes"], "author_association": "OWNER"})
         task = tasks.add(self.cfg, "widgets", "dev", "Build it", "Work the issue", issue=40)
         task.update(state="merged", unblock="pending", unblock_since=time.time())
         tasks.unblock(self.cfg, task)
-        self.assertEqual((task["unblock"], task["unblocked"]), ("done", [11, 13]))
+        self.assertEqual((task["unblock"], task["unblocked"]), ("pending", [11, 13]))
         for number in task["unblocked"]:
             tickets[number]["labels"]["nodes"][1] = {"name": "ready-for-agent"}
         board.viewer()
@@ -890,7 +892,7 @@ class BoardTest(ProjectTest):
         # The card of each one left blocked names what holds it.
         self.assertEqual({number: [(b["number"], b["state"]) for b in flow["blockers"] if b["state"] != "CLOSED"] or flow.get("unreadable")
                           for number, flow in flows.items() if not flow["batch"]},
-                         {12: [(50, "OPEN")], 14: [(6, "OPEN")], 15: 1, 16: [(5, None)]})
+                         {12: [(50, "OPEN")], 14: [(6, "OPEN")], 15: 1, 16: [(5, None)], 17: [(41, "OPEN")]})
 
     def test_a_blocker_reopened_since_its_card_was_read_holds_back_a_ticket_read_again(self):
         self.widgets()
