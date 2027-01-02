@@ -1413,18 +1413,21 @@ def marked_lines(text):
     the block that contains it, which is the top level or a list item's text; a marker indented further is text."""
     fence, base, items = "", 0, []  # items: where the text of each list item around the line starts
     for line in text.splitlines():
+        columns = line.expandtabs(4)  # as Markdown counts them, to the next tab stop
+        indent, mark = len(columns) - len(columns.lstrip(" ")), FENCE.match(columns)
+        if columns.strip() and indent < base:
+            fence = ""  # the list item that held the block has ended, and its block with it
         yield line, bool(fence)
-        indent, mark = len(line) - len(line.lstrip(" \t")), FENCE.match(line)
         if fence:
-            if mark and mark[1].startswith(fence) and indent <= base + 3 and not line[mark.end():].strip():
-                fence = ""
-        elif line.strip():
+            if mark and mark[1].startswith(fence) and indent <= base + 3 and not columns[mark.end():].strip():
+                fence, base = "", 0
+        elif columns.strip():
             while items and indent < items[-1]:
                 items.pop()
-            if item := LIST_ITEM.match(line):
+            if item := LIST_ITEM.match(columns):
                 items.append(item.end())
-            elif mark and indent <= (base := items[-1] if items else 0) + 3:
-                fence = mark[1]
+            elif mark and indent <= (items[-1] if items else 0) + 3:
+                fence, base = mark[1], items[-1] if items else 0
 
 
 def choices(task):
@@ -1484,15 +1487,16 @@ def hand_choices(cfg, task):
 
 
 def write_choices(task, tree, listed):
-    name = task["choices_file"] = f"DECK_DECISIONS-{secrets.token_hex(4)}.md"
-    save(task)  # before the file is there, so that a restart still knows it is the deck's
+    name = f"DECK_DECISIONS-{secrets.token_hex(4)}.md"
     try:
         handle = system.open_no_follow(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=tree)
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as file:
+            # Recorded only once the deck has created it, so that the name of a file it did not make is never one it
+            # removes, and before anything is in it.
+            task["choices_file"], task["choices_id"] = name, system.identity(handle)
+            save(task)
             file.write(f"{listed}\n")
     except FileExistsError as error:
-        del task["choices_file"]  # not the deck's, so never to be removed
-        save(task)
         raise Hold(f"The worktree has a {name} already; Retry picks another name") from error
     except OSError as error:
         raise Hold(f"The deck could not write {name} in the worktree: {error}") from error
@@ -1500,16 +1504,25 @@ def write_choices(task, tree, listed):
 
 def drop_choices(task, tree):
     """Remove the list of choices the deck wrote into the worktree open as `tree`, and forget its name, which is the
-    project's to use from then on. One that cannot be removed holds the task, so that no commit takes it."""
+    project's to use from then on. One that cannot be removed, or another file put in its place, holds the task, so
+    that no commit takes it."""
     if not (name := task.get("choices_file")):
         return
     try:
+        handle = system.open_no_follow(name, os.O_RDONLY | system.NO_WAIT, dir_fd=tree)
+        try:
+            found = system.identity(handle)
+        finally:
+            os.close(handle)
+        if found != task.get("choices_id"):
+            raise Hold(f"{name} in the worktree is not the file the deck wrote there; move it away, then Retry")
         system.unlink_in(name, tree)
     except FileNotFoundError:
         pass
     except OSError as error:
         raise Hold(f"The deck could not remove {name} from the worktree: {error}") from error
     del task["choices_file"]
+    task.pop("choices_id", None)
 
 
 # What a revision round's session is told in place of "do the task": the task is done, and a session
@@ -1830,7 +1843,11 @@ def start(cfg, task, note="", labels=None):
         task["gitdir"] = tools.git("rev-parse", "--absolute-git-dir", cwd=work(task)).strip()
         task["base"] = tree_git(cfg, task, "rev-parse", "HEAD").strip()
     leave(cfg, task)
-    hand_choices(cfg, task)  # once no earlier session writes there
+    try:
+        hand_choices(cfg, task)  # once no earlier session writes there
+    except Hold:
+        task["state"] = "queued"  # held as a round yet to start: Retry starts it, not the check or review before it
+        raise
     # A later session never takes an earlier one's name, even in the same second: a name is its turns' folder.
     earlier = task.get("session", "").rpartition("-")[2]
     task["session"] = f"deck-{task['id']}-{max(int(time.time()), int(earlier) + 1 if earlier.isdigit() else 0)}"
@@ -2700,11 +2717,12 @@ def finish_turn(cfg, task):
 
 def collect_report(cfg, task):
     """Collect the report of a session that did not finish its turn. When that fails (the report is too
-    large, say, or no file changed), the next Retry runs a new session instead of trying again."""
+    large, say, or no file changed), the next Retry runs a new session instead of trying again. While the deck's
+    list of choices is still in the worktree, nothing was collected, and Retry collects again."""
     try:
         finish_turn(cfg, task)
     except Hold:
-        task["uncollected"] = True
+        task["collect" if task.get("choices_file") else "uncollected"] = True
         raise
 
 
@@ -4709,7 +4727,7 @@ def retry(cfg, task):
         task["state"] = "queued"  # its session still waits at the usage limit: woken once a slot is free (move)
     elif task.get("held_from") == "reviewing":
         begin_review(cfg, task)
-    elif task.get("held_from") == "working" and reported(task) and not task.get("uncollected"):
+    elif task.get("collect") or (task.get("held_from") == "working" and reported(task) and not task.get("uncollected")):
         # The session wrote its report before it was held (stopped at stage_minutes, say): its work is
         # done, so it is collected rather than run again. The session is stopped first, in case you
         # attached to it since, so nothing writes to the worktree while it is tested and reviewed.

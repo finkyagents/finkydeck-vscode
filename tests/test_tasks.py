@@ -2402,7 +2402,7 @@ class TasksTest(ProjectTest):
     def test_a_heading_inside_a_code_fence_does_not_end_the_choices(self):
         tasks.folder({"id": 1}).mkdir(parents=True)
         (tasks.folder({"id": 1}) / "report.md").write_text(
-            "## Decisions\n\n- A script:\n  ~~~~sh\n## Retry policy\n~~~\n## Still the script\n  ~~~~\n- After the block.\n\n"
+            "## Decisions\n\n- A script:\n  ~~~~sh\n  ## Retry policy\n  ~~~\n  ## Still the script\n  ~~~~\n- After the block.\n\n"
             "```\n## In the last block\n```\n"
             "```sh\n    ```\n## Indented marker\n```\n- The last.\n## Assumptions\nNo locale.\n", encoding="utf-8")
         with patch.object(system, "WINDOWS", False):
@@ -2524,7 +2524,7 @@ class TasksTest(ProjectTest):
                 with patch.object(system, "open_no_follow", side_effect=stops), self.assertRaises((tools.Hold, SystemExit)):
                     tasks.write_choices(task, None, "- JSON.")
                 self.assertNotIn("choices_file", task)
-                self.assertNotIn("choices_file", tasks.load(task["id"]))
+                self.assertNotIn("choices_file", next(saved for saved in tasks.load_all() if saved["id"] == task["id"]))
 
     def test_another_file_put_at_the_choices_name_is_not_removed(self):
         task = self.revision_with_choices_in_a_file()
