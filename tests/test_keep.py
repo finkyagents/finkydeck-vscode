@@ -505,6 +505,76 @@ class KeepTest(ProjectTest):
         self.assertEqual(self.issues(), [31])
         self.assertIn("Board acme/9 could not be read", self.project_log()[0])
 
+    def meanwhile(self, item, act):
+        """Do `act` while the ticket `item` is read again: after a pass chose it, before it is assigned."""
+        real_refresh = board.refresh
+
+        def refresh(key, read):
+            if read == item:
+                act()
+            return real_refresh(key, read)
+        return patch("deck.board.refresh", refresh)
+
+    def test_a_task_queued_while_a_ticket_is_read_again_counts_against_the_cap(self):
+        self.two_epics()
+        self.project_on()
+        for deck, cap in ((5, 1), (1, 0)):  # the project's own cap, then the deck's
+            self.cfg["max_parallel"], self.cfg["projects"]["widgets"]["max_parallel"] = deck, cap
+            mine = []
+            with self.meanwhile("PVTI_41", lambda mine=mine: mine.append(tasks.add(self.cfg, "widgets", "research", "Yours", "Find out"))):
+                keep.tick(self.cfg, self.stop)
+            self.assertEqual([task["id"] for task in tasks.load_all() if task["state"] == "queued"], [mine[0]["id"]], (deck, cap))
+            tasks.save(mine[0] | {"state": "ready"})
+        # An epic's switch is under its project's cap too.
+        keep.switch_project(self.cfg, "widgets", False)
+        keep.switch(self.cfg, "PVTI_30", True)
+        self.cfg["max_parallel"], self.cfg["projects"]["widgets"]["max_parallel"] = 5, 1
+        with self.meanwhile("PVTI_31", lambda: tasks.add(self.cfg, "widgets", "research", "Yours", "Find out")):
+            keep.tick(self.cfg, self.stop)
+        self.assertEqual([issue for issue in self.in_order() if issue], [])
+        self.assertNotIn("acme/widgets#31", [edit[0] for edit in self.fake.edits()])
+
+    def test_a_ticket_you_rejected_while_it_was_read_again_is_not_started(self):
+        self.cfg["max_parallel"] = 1
+        self.ticket(31)
+        self.project_on()
+
+        def reject():
+            task = tasks.add(self.cfg, "widgets", "dev", "Ticket 31", "Fix", issue=31)
+            tasks.save(task | {"state": "rejected"})
+        with self.meanwhile("PVTI_31", reject):
+            keep.tick(self.cfg, self.stop)
+        self.assertEqual([task["state"] for task in tasks.load_all()], ["rejected"])
+        self.assertNotIn("acme/widgets#31", [edit[0] for edit in self.fake.edits()])
+
+    def test_a_projects_switch_starts_nothing_when_its_issues_repository_changes_under_it(self):
+        self.public()
+        self.ticket(31)
+        board.view(self.cfg, "acme/1")
+        keep.switch_project(self.cfg, "demo", True)
+
+        def reload():  # the old repository's tickets now run in its own checkout, widgets
+            self.cfg["projects"]["demo"] = self.cfg["projects"]["demo"] | {"issues_repo": "acme/other"}
+            self.cfg["projects"]["widgets"]["workflows"] = {"dev": "implement-issue"}
+        with self.meanwhile("PVTI_31", reload):
+            keep.tick(self.cfg, self.stop)
+        self.assertEqual(tasks.load_all(), [])
+
+    def test_a_projects_board_stays_watched_while_it_has_no_open_epic(self):
+        self.project_on()
+        self.github.items["PVTI_30"]["content"]["state"] = "CLOSED"
+        board.sync("acme/1", full=True)
+        keep.tick(self.cfg, self.stop)
+        board.WATCHED.clear()  # the watch a client's read began has run out
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(board.watched(), ["acme/1"])
+        self.github.issue(40, "Area B, phase 0", "kind:implementation", sub=(1, 0))
+        self.ticket(41, parent=40)
+        for key in board.watched():  # what the board's loop reads again
+            board.sync(key, full=True)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [41])
+
     def test_a_public_projects_switch_starts_the_tickets_of_its_issues_repository(self):
         self.public()
         self.ticket(31)
