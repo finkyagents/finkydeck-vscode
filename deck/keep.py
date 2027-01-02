@@ -14,7 +14,8 @@ boards the deck has read, and starts their tickets by the board's Priority, then
 than max_parallel of the project's tasks, whoever started them, are BUSY. What makes a ticket eligible is the
 same for both. A project's own max_parallel bounds both kinds of switch. A task, a rejection or new settings
 can arrive while GitHub is asked about a ticket, so the caps, the task history and the switch's repository are
-checked again under the task lock, just before the ticket is reserved (still_free).
+checked again under the task lock, just before the ticket is reserved (still_free). A switch is turned off under
+that lock too, so once it is off, no more of its tickets are reserved.
 
 The switches are kept in <deck home>/keep_going.json, an epic's by its board item id and a project's by its name."""
 import functools
@@ -121,7 +122,9 @@ def switch(cfg, item, on):
     if on:
         key, _, head = epic_of(item)
         board.allowed_key(cfg, key)
-    with LOCK:
+    # Under the task lock too, here and for a project: a ticket is reserved under it, after the switch is read
+    # for the last time (still_free), so a switch-off never returns in between.
+    with tasks.LOCK, LOCK:
         epics = load()
         if on:
             epics[item] = epics.get(item) or {"board": key, "epic": f"{head.get('repo')}#{head['number']}",
@@ -146,7 +149,7 @@ def switch_project(cfg, name, on):
     if not isinstance(on, bool):
         raise Hold("on is true or false")
     fresh = covered(cfg, name) if on else {}
-    with LOCK:
+    with tasks.LOCK, LOCK:
         found = load("projects")
         if on:
             found[name] = {"since": time.time(), "log": [], "started": []} | found.get(name, {}) | fresh
