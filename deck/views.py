@@ -9,6 +9,7 @@ A file that cannot be read whole is an error for every board, and nothing is wri
 save would leave out the views it holds."""
 import contextlib
 import json
+import os
 import re
 import secrets
 import threading
@@ -36,15 +37,29 @@ def load():
     """Every board's views, {board key: [{id, name, state, updated}]}, under LOCK. No file is none; one that cannot be
     read, or holds anything else, is a Hold."""
     try:
-        found = json.loads(path().read_text(encoding="utf-8"))
+        found = json.loads(path().read_text(encoding="utf-8"), object_pairs_hook=once)
         json.dumps(found, allow_nan=False)  # a client could not read such a number
         if not isinstance(found, dict) or not all(isinstance(kept, list) and all(map(good, kept)) for kept in found.values()):
             raise ValueError("it holds something other than views")
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if os.path.lexists(path()):  # a link to somewhere that is away for now: a save would take its place
+            raise unread(error) from error
         return {}
     except (OSError, ValueError, RecursionError) as error:
-        raise Hold(f"The saved views in {path()} could not be read: {error}. Mend the file, or move it away to start "
-                   "with no views; the deck does not write over it") from error
+        raise unread(error) from error
+    return found
+
+
+def unread(error):
+    return Hold(f"The saved views in {path()} could not be read: {error}. Mend the file, or move it away to start with "
+                "no views; the deck does not write over it")
+
+
+def once(pairs):
+    """The object of `pairs`, each key given once: json keeps the last of two alone, and a save would drop the other."""
+    found = dict(pairs)
+    if len(found) < len(pairs):
+        raise ValueError("it gives a key twice")
     return found
 
 

@@ -3,7 +3,8 @@
 Topics: `tasks` (any task saved), `status` (the loop's session listing, pause, loop error), `limits`
 (a Claude or Codex usage reading), `boards` (the projects' issue repositories, whose boards the deck
 lists) and, from the board sync and a change of the board's saved views, `board:<owner>/<n>`. An event carries
-only the topic's new revision; a client that hears one reads /api/state again. Nothing here takes
+only the topic's new revision; a client that hears one reads what the topic covers again: /api/state, or for a board
+/api/board and /api/board/views. Nothing here takes
 tasks.LOCK, so a stream never waits on a tick and a tick never waits on a stream.
 """
 import threading

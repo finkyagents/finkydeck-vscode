@@ -242,8 +242,9 @@ them, and none of it is sent to GitHub.
 - The last save wins. An `id` the board no longer has is refused, so a view deleted in one window does not come back from
   another.
 - Each change raises the board's event, `board:<owner>/<n>`: read the views again.
-- The views are served for any board of a configured repository's owner, signed in to GitHub or not. They stay when the
-  board leaves the list, and when you remove the project: add it again and they are there.
+- The views are served signed in to GitHub or not: those of a Projects board while a project has a repository of its
+  owner, those of a `repo:<name>` board while that repository is a project's issues repository. They stay when the board
+  leaves the list, and when you remove the project: add it again and they are there.
 - When `views.json` is damaged or cannot be read, each of these calls gets 409 with the reason, for every board, and the
   file stays as it is. Mend it, or move it away to start with none.
 
